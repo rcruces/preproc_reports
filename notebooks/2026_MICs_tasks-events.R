@@ -38,12 +38,12 @@
 # Park, B. Y., ... & Bernhardt, B. C. (2021).
 # Atypical neural topographies underpin dysfunctional pattern separation
 # in temporal lobe epilepsy.
-# Brain, 144(8), 2486-2498.
+# Brain, 144(8), 2486-2498. https://doi.org/10.1093/brain/awab121
 #
 # Stark, S. M., Yassa, M. A., Lacy, J. W., & Stark, C. E. (2013).
 # A task to assess behavioral pattern separation (BPS) in humans:
 # Data from healthy aging and mild cognitive impairment.
-# Neuropsychologia, 51(12), 2442-2449.
+# Neuropsychologia, 51(12), 2442-2449. https://doi.org/10.1016/j.neuropsychologia.2012.12.014
 #
 #
 # Episodic: Episodic Retrieval Task
@@ -57,7 +57,7 @@
 # Cabalo, D. G., DeKraker, J., Royer, J., Xie, K., Tavakol, S.,
 # Rodríguez-Cruces, R., ... & Bernhardt, B. C. (2024).
 # Differential reorganization of episodic and semantic memory systems
-# in epilepsy-related mesiotemporal pathology.
+# in epilepsy-related mesiotemporal pathology. https://doi.org/10.1093/brain/awae197
 # Brain, 147(11), 3918-3932.
 #
 #
@@ -89,7 +89,7 @@
 # ... & Bernhardt, B. (2021).
 # A structure-function substrate of memory for spatial configurations
 # in medial and lateral temporal cortices.
-# Cerebral Cortex, 31(7), 3213-3225.
+# Cerebral Cortex, 31(7), 3213-3225. https://doi.org/10.1093/cercor/bhab001
 #
 #
 # BIAS-CORRECTED MST2 SCORES
@@ -143,17 +143,37 @@
 # -------------------------------------------------------------------------
 # OUTPUT VARIABLES
 #
-# participant_id : Participant identifier (without the "sub-" prefix).
-# session_id     : Session identifier (without the "ses-0" prefix).
-# task.mst2      : Mean MST2 task accuracy.
-# task.episodic  : Mean episodic retrieval task accuracy.
-# task.semantic  : Mean semantic retrieval task accuracy.
-# task.spatial   : Mean spatial discrimination task accuracy.
-# task.BPS       : Bias-corrected pattern separation score.
-# task.BPC       : Bias-corrected pattern completion score.
-# ID             : Combined participant-session identifier.
+# participant_id          : Participant identifier (without the "sub-" prefix).
+# session_id              : Session identifier (without the "ses-" prefix).
+# ID                      : Combined participant-session identifier.
+# moca                    : Montreal Cognitive Assessment total score.
+# epitrack                : EpiTrack total score.
+# epitrack_age_corrected  : Age-corrected EpiTrack total score.
+# episodic                : Overall episodic memory accuracy (%), calculated across all valid trials (easy and difficult).
+# episodic_easy           : Episodic memory accuracy (porportion 0-1) in easy trials.
+# episodic_difficult      : Episodic memory accuracy (porportion 0-1) in difficult trials.
+# episodic_time           : Overall mean reaction time (seconds) across trials with available response times (easy and difficult).
+# episodic_easy_time      : Mean reaction time (seconds) in easy trials.
+# episodic_difficult_time : Mean reaction time (seconds) in difficult trials.
+# semantic                : Overall semantic memory accuracy (porportion 0-1), calculated across all valid trials (easy and difficult).
+# semantic_easy           : Semantic memory accuracy (porportion 0-1) in easy trials.
+# semantic_difficult      : Semantic memory accuracy (porportion 0-1) in difficult trials.
+# semantic_time           : Overall mean reaction time (s) across trials with available response times (easy and difficult).
+# semantic_easy_time      : Mean reaction time (seconds) in easy trials.
+# semantic_difficult_time : Mean reaction time (seconds) in difficult trials.
+# spatial                 : Overall spatial memory accuracy (%), calculated across all valid trials (easy and difficult).
+# spatial_easy            : Spatial memory accuracy (%) in easy trials.
+# spatial_difficult       : Spatial memory accuracy (%) in difficult trials.
+# spatial_time            : Overall mean reaction time (s) across trials with available response times (easy and difficult).
+# spatial_easy_time       : Mean reaction time (s) in easy trials.
+# spatial_difficult_time  : Mean reaction time (s) in difficult trials.
+# mst2      : Mean MST2 accuracy, calculated as the proportion of trials in which the participant's response matches the expected trial type.
+# mst2_time : Mean MST2 reaction time (s) across trials with available response times.
+# task_BPS  : Bias-corrected pattern separation score.
+# task_BPC  : Bias-corrected pattern completion score.
 #
-# Missing task files or unavailable scores are represented as NA.
+# Missing task files, unavailable scores, or measures with no valid data
+# are represented as NA.
 #
 # =========================================================================
 
@@ -170,8 +190,16 @@ setwd(rawdata)
 # ----------------------------------------------------------------------
 ####  Safe mean: return numeric NA if no valid observations  #### 
 safe_mean <- function(x) {
+  # Handle logical values (e.g., TRUE/FALSE accuracy)
+  if (is.logical(x)) {x <- as.numeric(x)}
+  # Convert empty strings to NA
+  if (is.character(x)) {x[x == ""] <- NA}
+  # Convert factors safely
+  if (is.factor(x)) {x <- as.character(x)}
+  # Return NA if no valid observations
   if (length(x) == 0 || all(is.na(x))) {return(NA_real_)}
-  mean(x, na.rm = TRUE) }
+  mean(as.numeric(x), na.rm = TRUE)
+}
 
 # Read TSV file
 read_events <- function(task, subid, sesid) {
@@ -180,23 +208,54 @@ read_events <- function(task, subid, sesid) {
   filepath <- file.path(func, filename)
   if (!file.exists(filepath)) { message("[MISSING] ", subid, " ", sesid, " ", task) 
     return(NULL)}
-  read.delim(filepath, sep = "\t")
+  read.delim(filepath, sep = "\t", check.names = TRUE)
 }
 
 # ----------------------------------------------------------------------
 ####  Calculate mean accuracy  #### 
 get_accu <- function(data, task) {
-  if (is.null(data)) return(NA_real_)
+  # Overall accuracy is calculated from pooled trial-level responses, not by
+  # averaging the easy and difficult accuracy percentages. Therefore, it may
+  # differ from their unweighted average when the number of valid trials
+  # differs between conditions.
+  
+  # Overall reaction time is calculated as the mean of all available trial-level
+  # response times, not by averaging the easy and difficult condition means.
+  # Therefore, it may differ from their unweighted average when the number of
+  # trials with available response times differs between conditions.
+
+  # Reaction-time measures include trials regardless of response accuracy.
+  # Missing response times are excluded from the mean.
+  
+  # Empty vector
+  results <- rep(NA_real_, 6)
+  if (is.null(data)) {return(results)}
   if (task == "MST2") {
-    if (!all(c("trial_type", "subject.response") %in% names(data))) {
-      return(NA_real_)
+    if (!all(c("trial_type", "subject.response", "response_time") %in% names(data))) {return(results)}
+    results[1] <- safe_mean(as.character(data$trial_type) == as.character(data[["subject.response"]]))
+    results[2] <- safe_mean(data$response_time)
+  } 
+    else {
+    if (!all(c("trial_type", "accuracy", "response_time") %in% names(data))) {return(results)}
+    
+    # Easy/Difficult trials
+    ind.D <- which(data$trial_type == "D")
+    ind.E <- which(data$trial_type == "E")
+    
+    # Global
+    results[1] <- safe_mean(data$accuracy)
+    results[2] <- safe_mean(data$response_time)
+    
+    # Easy trials
+    results[3] <- safe_mean(data$accuracy[ind.E])
+    results[4] <- safe_mean(data$response_time[ind.E])
+    
+    # Difficult trials
+    results[5] <- safe_mean(data$accuracy[ind.D])
+    results[6] <- safe_mean(data$response_time[ind.D])
+    
     }
-    accu <- safe_mean(as.character(data$trial_type) == as.character(data$subject.response))
-  } else {
-    if (!"accuracy" %in% names(data)) {return(NA_real_)}
-    accu <- safe_mean(as.numeric(as.character(data$accuracy)))
-  }
-  return(accu)
+   return(results)
 }
 
 # ----------------------------------------------------------------------
@@ -223,91 +282,80 @@ get_bcp <- function(data) {
   return(bcp)
 }
 
+# ----------------------------------------------------------------------
+# Get subjects
+subs <- list.files(rawdata, pattern = "^sub-")
 
 # ----------------------------------------------------------------------
-# Get subjects and sessions
-subs <- list.dirs(
-  rawdata,
-  recursive = FALSE,
-  full.names = FALSE
+# Define output column names
+task.names <- c(
+  "mst2", "mst2_time",
+  "episodic", "episodic_time","episodic_easy", "episodic_easy_time", "episodic_difficult", "episodic_difficult_time",
+  "semantic", "semantic_time","semantic_easy", "semantic_easy_time","semantic_difficult", "semantic_difficult_time",
+  "spatial", "spatial_time","spatial_easy", "spatial_easy_time","spatial_difficult", "spatial_difficult_time"
 )
-subs <- grep("^sub-", subs, value = TRUE)
 
-# ----------------------------------------------------------------------
-# Extract task data
+# Collect results
 results <- list()
+k <- 0L
+
 for (i in seq_along(subs)) {
-  subid <- subs[i]
-  ses <- list.dirs(
-    file.path(rawdata, subid),
-    recursive = FALSE,
-    full.names = FALSE
+  
+  ses <- list.files(
+    file.path(rawdata, subs[i]),
+    pattern = "^ses-"
   )
-  ses <- grep("^ses-", ses, value = TRUE)
   
   for (j in seq_along(ses)) {
-    sesid <- ses[j]
     
-    # Read each task TSV only once
-    data.mst2      <- read_events("MST2", subid, sesid)
-    data.retrieval <- read_events("retrieval", subid, sesid)
-    data.semantic  <- read_events("semantic", subid, sesid)
-    data.spatial   <- read_events("spatial", subid, sesid)
+    # Read each task once
+    mst2 <- read_events("MST2", subs[i], ses[j])
+    retrieval <- read_events("retrieval", subs[i], ses[j])
+    semantic <- read_events("semantic", subs[i], ses[j])
+    spatial <- read_events("spatial", subs[i], ses[j])
     
-    # Calculate accuracy
-    accu.mst2      <- get_accu(data.mst2, "MST2")
-    accu.retrieval <- get_accu(data.retrieval, "retrieval")
-    accu.semantic  <- get_accu(data.semantic, "semantic")
-    accu.spatial   <- get_accu(data.spatial, "spatial")
+    # Calculate metrics
+    accu <- c(
+      get_accu(mst2, "MST2")[1:2],
+      get_accu(retrieval, "retrieval"),
+      get_accu(semantic, "semantic"),
+      get_accu(spatial, "spatial")
+    )
     
-    # Calculate BPS and BPC using the already loaded MST2 data
-    bcp <- get_bcp(data.mst2)
+    # Calculate BPS/BPC using already-read MST2
+    bcp <- get_bcp(mst2)
     
-    # Store results (no repeated rbind)
-    results[[length(results) + 1L]] <- data.frame(
-      participant_id = as.character(subid),
-      session_id = as.character(sesid),
-      task.mst2 = accu.mst2,
-      task.episodic = accu.retrieval,
-      task.semantic = accu.semantic,
-      task.spatial = accu.spatial,
-      task.BPS = unname(bcp["BPS"]),
-      task.BPC = unname(bcp["BPC"]),
-      stringsAsFactors = FALSE
+    # Store results
+    k <- k + 1L
+    
+    results[[k]] <- data.frame(
+      participant_id = subs[i],
+      session_id = ses[j],
+      as.list(setNames(unname(accu), task.names)),
+      task_BPS = unname(bcp["BPS"]),
+      task_BPC = unname(bcp["BPC"]),
+      check.names = FALSE
     )
   }
 }
 
-
-# ----------------------------------------------------------------------
-# Combine results
-if (length(results) > 0) {
+# Combine once
+if (length(results)) {
   task.data <- do.call(rbind, results)
   rownames(task.data) <- NULL
-} else {
-  task.data <- data.frame(
-    participant_id = character(),
-    session_id = character(),
-    task.mst2 = numeric(),
-    task.episodic = numeric(),
-    task.semantic = numeric(),
-    task.spatial = numeric(),
-    task.BPS = numeric(),
-    task.BPC = numeric()
-  )
 }
-
 
 # ----------------------------------------------------------------------
 # Clean IDs
 task.data$participant_id <- sub("^sub-", "", task.data$participant_id)
 task.data$session_id <- sub("^ses-0", "", task.data$session_id)
 
-# Create ID
-task.data$ID <- paste0(task.data$participant_id, "-",task.data$session_id)
+# Create variable ID
+task.data$id <- paste0(task.data$participant_id,"-0",task.data$session_id)
 
 # Save new database
-write.csv(task.data, file = "/data_/mica3/BIDS_MICs/rawdata/participants_tasks-events.csv", quote = TRUE, row.names = FALSE)
+timestamp <- format(Sys.Date(), "%Y-%m-%d")
+write.table(task.data, file = paste0("/data_/mica3/BIDS_MICs/rawdata/participants_",timestamp,"_tasks-events.tsv"), sep = "\t", quote = TRUE, row.names = FALSE, na = "n/a" )
 
 # ----------------------------------------------------------------------
 # Validation
