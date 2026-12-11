@@ -14,18 +14,18 @@ Method (per hemisphere, in scanner RAS+ millimetre space)
 * Superior boundary: for every (RAS-X, RAS-Y) column the lowest RAS-Z of the
   ipsilateral cortex (interpolated along AP, again without extrapolation).
 * Cerebral WM voxels strictly between the two boundaries form the candidate.
-* Spherical erosion -> Gaussian smoothing -> keep the N most "central" voxels
-  so that the final mask has exactly the requested volume.
+* Anatomy-driven erosion using a physical-space Euclidean distance transform.
+* Gaussian smoothing -> keep the N most "central" voxels, where N is derived
+  from the requested percentage of candidate volume.
 
 Usage
 -----
     python semiovale_synthseg.py synthseg.nii.gz -o semiovale.nii.gz
-    python semiovale_synthseg.py seg.nii.gz --target-ml 40 --fwhm 10 \
-        --sup-mode above-ventricle --save-intermediates qc/
+    python semiovale_synthseg.py seg.nii.gz --erosion-percentage 0.7 --fwhm 10 \
+        --save-intermediates qc/
 
 A QC summary is always written next to the output mask, with the same name
 and a .json extension (out.nii.gz -> out.json).
-
 As a library
 ------------
     from semiovale_synthseg import semiovale_from_synthseg
@@ -42,6 +42,7 @@ import sys
 from typing import Dict, Optional, Sequence, Tuple
 
 import numpy as np
+from scipy import ndimage
 
 __all__ = ["semiovale_from_synthseg", "main"]
 
@@ -51,6 +52,10 @@ log = logging.getLogger("semiovale")
 DEFAULT_WM = (2, 41)
 DEFAULT_VENT = (4, 43)
 DEFAULT_CTX = (3, 42)
+
+# Keep this much eroded volume available relative to the final target volume.
+# This is an internal reserve, not a user-facing parameter.
+EROSION_SAFETY_FACTOR = 1.5
 
 
 # ----------------------------------------------------------------------------
@@ -99,7 +104,6 @@ def _hemisphere_candidate(
     vent_id: int,
     ctx_id: int,
     name: str,
-    sup_mode: str,
 ) -> Tuple[np.ndarray, dict]:
     """
     Vectorised candidate computation for one hemisphere.
@@ -143,12 +147,10 @@ def _hemisphere_candidate(
 
     # --- superior boundary: lowest cortical Z per (X, Y) column ------------
     keep = (cx >= x0) & (cx <= x1)
-    if sup_mode == "above-ventricle":
-        # only cortex lying above the ventricular floor at that AP position
-        zinf_c = vent_interp[cy - y0]
-        keep &= np.isfinite(zinf_c) & (cz > zinf_c)
-    elif sup_mode != "column-min":
-        raise ValueError(f"Unknown sup_mode {sup_mode!r}")
+
+    # only cortex lying above the ventricular floor at that AP position
+    zinf_c = vent_interp[cy - y0]
+    keep &= np.isfinite(zinf_c) & (cz > zinf_c)
 
     ctx_min = np.full((nx, ny), np.inf)
     np.minimum.at(ctx_min, (cx[keep] - x0, cy[keep] - y0), cz[keep])
@@ -180,10 +182,8 @@ def _hemisphere_candidate(
 def semiovale_from_synthseg(
     segmentation,
     output_path=None,
-    erosion_radius_vox: int = 1,
-    gaussian_fwhm_mm: float = 10.0,
-    target_volume_ml: float = 40.0,
-    sup_mode: str = "column-min",
+    erosion_percentage: float = 0.7,
+    gaussian_fwhm_mm: float = 5.0,
     return_intermediates: bool = True,
 ) -> Dict:
     """
@@ -194,18 +194,11 @@ def semiovale_from_synthseg(
     segmentation : str | PathLike | nibabel.Nifti1Image
     output_path : str, optional
         Where to write the binary mask (NIfTI).
-    erosion_radius_vox : int
-        Radius of the spherical erosion structuring element (voxels).
+    erosion_percentage : float
+        Fraction of the anatomical candidate volume to remove. For example,
+        0.7 means the target mask volume is 30% of the candidate volume.
     gaussian_fwhm_mm : float
         FWHM of the smoothing kernel used to rank voxels by centrality.
-    target_volume_ml : float
-        Final mask volume (exactly the nearest whole number of voxels).
-    sup_mode : {"column-min", "above-ventricle"}
-        "column-min"      -> original behaviour: lowest cortical Z in each
-                             (X, Y) column, regardless of where it lies.
-        "above-ventricle" -> only cortex above the ventricular floor is used,
-                             so the boundary is the convexity cortex rather
-                             than e.g. insular/temporal/medial cortex.
     return_intermediates : bool
         Also return candidate/eroded masks, smoothed map and boundaries.
     """
@@ -219,10 +212,10 @@ def semiovale_from_synthseg(
     voxel_volume = abs(float(np.linalg.det(affine[:3, :3])))
     if np.any(zooms <= 0) or voxel_volume <= 0:
         raise ValueError("Invalid NIfTI geometry.")
-    if target_volume_ml <= 0:
-        raise ValueError("target_volume_ml must be positive.")
-    if erosion_radius_vox < 0:
-        raise ValueError("erosion_radius_vox must be >= 0.")
+    if not 0.0 <= erosion_percentage < 1.0:
+        raise ValueError("erosion_percentage must be >= 0 and < 1.")
+    if gaussian_fwhm_mm < 0:
+        raise ValueError("gaussian_fwhm_mm must be >= 0.")
 
     # -- 2/3. per-hemisphere boundaries and candidate ---------------------------
     hemi_map = np.zeros(seg.shape, dtype=np.uint8)  # 1 = left, 2 = right
@@ -231,7 +224,7 @@ def semiovale_from_synthseg(
         (1, "left", DEFAULT_WM[0], DEFAULT_VENT[0], DEFAULT_CTX[0]),
         (2, "right", DEFAULT_WM[1], DEFAULT_VENT[1], DEFAULT_CTX[1]),
     ):
-        ijk, prof = _hemisphere_candidate(seg, affine, w, v, c, name, sup_mode)
+        ijk, prof = _hemisphere_candidate(seg, affine, w, v, c, name)
         hemi_map[tuple(ijk.T)] = code
         profiles[name] = prof
         log.info("%s candidate: %.1f mL", name, ijk.shape[0] * voxel_volume / 1000)
@@ -243,16 +236,52 @@ def semiovale_from_synthseg(
             "Check label IDs and anatomical boundaries."
         )
 
-    # -- 4. erosion ----------------------------------------------------------------
-    if erosion_radius_vox > 0:
-        r = int(erosion_radius_vox)
-        zz, yy, xx = np.ogrid[-r: r + 1, -r: r + 1, -r: r + 1]
-        structure = (xx * xx + yy * yy + zz * zz) <= r * r
-        eroded = ndi.binary_erosion(candidate, structure=structure)
-    else:
-        eroded = candidate.copy()
-    if not eroded.any():
-        raise ValueError("Erosion removed the entire candidate region.")
+    # -- 4. derive target volume and anatomy-driven erosion -----------------------
+    candidate_voxels = int(candidate.sum())
+    candidate_volume_ml = candidate_voxels * voxel_volume / 1000.0
+    target_volume_ml = candidate_volume_ml * (1.0 - erosion_percentage)
+    n_target = int(round(target_volume_ml * 1000.0 / voxel_volume))
+    if n_target <= 0:
+        raise ValueError(
+            "The requested erosion percentage leaves a target smaller than "
+            "one voxel."
+        )
+
+    # Compute each candidate voxel's distance to the nearest background voxel.
+    # Sampling uses the NIfTI voxel dimensions, so distances are in millimetres.
+    # SynthSeg inputs are expected to be 1x1x1 mm, but using sampling keeps the
+    # physical-space interpretation explicit and safe.
+    distance_mm = ndi.distance_transform_edt(candidate, sampling=zooms)
+    candidate_distances = distance_mm[candidate]
+
+    # Choose the largest radius that leaves at least the safety-factor reserve
+    # of eligible voxels. np.partition avoids sorting the complete distance list.
+    required_voxels = int(np.ceil(n_target * EROSION_SAFETY_FACTOR))
+    if required_voxels > candidate_voxels:
+        raise ValueError(
+            f"Target volume ({target_volume_ml:.2f} mL) is too large to maintain "
+            f"the internal erosion safety factor "
+            f"({EROSION_SAFETY_FACTOR:.2f}). Increase --erosion-percentage."
+        )
+
+    kth_index = candidate_distances.size - required_voxels
+    distance_threshold_mm = float(
+        np.partition(candidate_distances, kth_index)[kth_index]
+    )
+
+    # Use the next representable value below the threshold so that voxels at
+    # the selected distance are included, guaranteeing the required reserve.
+    erosion_radius_mm = float(
+        np.nextafter(distance_threshold_mm, -np.inf)
+    )
+    eroded = candidate & (distance_mm > erosion_radius_mm)
+
+    n_available = int(eroded.sum())
+    if n_available < n_target:
+        raise ValueError(
+            f"Only {n_available * voxel_volume / 1000.0:.2f} mL available after "
+            f"anatomy-driven erosion; {target_volume_ml:.2f} mL requested."
+        )
 
     # -- 5. smoothing (restricted to the padded bounding box) ------------------------
     sigma_vox = (gaussian_fwhm_mm / np.sqrt(8.0 * np.log(2.0))) / zooms
@@ -268,10 +297,6 @@ def semiovale_from_synthseg(
     )
 
     # -- 6. select target volume ---------------------------------------------------
-    n_target = int(round(target_volume_ml * 1000.0 / voxel_volume))
-    n_available = int(eroded.sum())
-    if n_target <= 0:
-        raise ValueError("target_volume_ml too small for this voxel size.")
     if n_available < n_target:
         raise ValueError(
             f"Only {n_available * voxel_volume / 1000:.2f} mL available after "
@@ -288,6 +313,19 @@ def semiovale_from_synthseg(
 
     final_mask = np.zeros(seg.shape, dtype=np.uint8)
     final_mask.ravel()[chosen] = 1
+    
+    # -- 6.a Keep 2 clusters ------------------------------------------------------------------------
+    # Label connected components (3D)
+    labels, n_components = ndimage.label(final_mask)
+
+    # Count voxels per component (excluding background)
+    sizes = np.bincount(labels.ravel())
+    sizes[0] = 0
+
+    # Keep only the two largest components
+    largest = np.argsort(sizes)[-2:]
+
+    final_mask = np.isin(labels, largest).astype(np.uint8)
 
     # -- 7. save ------------------------------------------------------------------------
     out_img = nib.Nifti1Image(final_mask, affine, seg_img.header.copy())
@@ -302,6 +340,10 @@ def semiovale_from_synthseg(
         "mask": final_mask,
         "actual_volume_ml": final_mask.sum() * voxel_volume / 1000.0,
         "target_voxels": n_target,
+        "target_volume_ml": target_volume_ml,
+        "erosion_percentage": erosion_percentage,
+        "erosion_radius_mm": erosion_radius_mm,
+        "erosion_safety_factor": EROSION_SAFETY_FACTOR,
         "voxel_volume_mm3": voxel_volume,
         "hemisphere_volumes_ml": {
             "left": float((hemi_final == 1).sum() * voxel_volume / 1000.0),
@@ -344,15 +386,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("segmentation", help="SynthSeg segmentation (.nii/.nii.gz)")
     p.add_argument("-o", "--output", help="output mask (default: <input>_semiovale.nii.gz)")
-    p.add_argument("--erosion-radius", type=int, default=1, help="spherical erosion radius (voxels)")
-    p.add_argument("--fwhm", type=float, default=10.0, help="Gaussian FWHM (mm)")
-    p.add_argument("--target-ml", type=float, default=40.0, help="final volume (mL)")
     p.add_argument(
-        "--sup-mode",
-        choices=("column-min", "above-ventricle"),
-        default="column-min",
-        help="superior boundary definition (see function docstring)",
+        "--erosion-percentage",
+        type=float,
+        default=0.7,
+        help="fraction of candidate volume to remove (0.7 means retain 30%%)",
     )
+    p.add_argument("--fwhm", type=float, default=10.0, help="Gaussian FWHM (mm)")
     p.add_argument("--save-intermediates", metavar="DIR",
                    help="write candidate/eroded/smoothed/hemisphere NIfTIs to DIR")
     p.add_argument("-v", "--verbose", action="store_true")
@@ -375,10 +415,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         res = semiovale_from_synthseg(
             args.segmentation,
             output_path=out,
-            erosion_radius_vox=args.erosion_radius,
+            erosion_percentage=args.erosion_percentage,
             gaussian_fwhm_mm=args.fwhm,
-            target_volume_ml=args.target_ml,
-            sup_mode=args.sup_mode,
             return_intermediates=bool(args.save_intermediates),
         )
     except ValueError as exc:
@@ -401,6 +439,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "output": os.path.abspath(out),
         "actual_volume_ml": float(res["actual_volume_ml"]),
         "target_voxels": res["target_voxels"],
+        "target_volume_ml": float(res["target_volume_ml"]),
+        "erosion_percentage": float(res["erosion_percentage"]),
+        "erosion_radius_mm": float(res["erosion_radius_mm"]),
+        "erosion_safety_factor": float(res["erosion_safety_factor"]),
         "voxel_volume_mm3": res["voxel_volume_mm3"],
         "hemisphere_volumes_ml": res["hemisphere_volumes_ml"],
         "candidate_volume_ml": res["candidate_volume_ml"],

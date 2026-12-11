@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """
 Voxelwise SRTM2 kinetic modeling of dynamic UCB-J PET -> one quantitative DVR volume.
 
@@ -34,6 +35,7 @@ Outputs (BIDS-like names derived from pet_file):
     <prefix>_model-SRTM2_desc-fitdiagnostics.tsv
 """
 
+import argparse
 import json
 import logging
 import math
@@ -698,3 +700,189 @@ def dynamic_kinetic_modeling(
     finally:
         if ctx is not None:
             ctx.unregister() if hasattr(ctx, "unregister") else None
+
+
+def build_arg_parser():
+    parser = argparse.ArgumentParser(
+        description="Perform dynamic kinetic modeling on 4D PET data.",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+
+    # ---------------------------------------------------------
+    # Input / output
+    # ---------------------------------------------------------
+    io_group = parser.add_argument_group("Input / output")
+
+    io_group.add_argument(
+        "--pet-file",
+        required=True,
+        help="Path to the 4D PET NIfTI file.",
+    )
+
+    io_group.add_argument(
+        "--json-file",
+        default=None,
+        help="Path to the PET metadata JSON file.",
+    )
+
+    io_group.add_argument(
+        "--output-dir",
+        default=None,
+        help="Output directory.",
+    )
+
+    # ---------------------------------------------------------
+    # Kinetic model
+    # ---------------------------------------------------------
+    model_group = parser.add_argument_group("Kinetic model")
+
+    model_group.add_argument(
+        "--model",
+        type=str,
+        default="SRTM2",
+        choices=["SRTM", "SRTM2", "Logan", "MRTM2"],
+        help="Kinetic modeling method.",
+    )
+
+    # ---------------------------------------------------------
+    # Reference and analysis masks
+    # ---------------------------------------------------------
+    mask_group = parser.add_argument_group("Reference and analysis masks")
+
+    mask_group.add_argument(
+        "--reference-region-mask",
+        default=None,
+        help="Path to the reference region mask.",
+    )
+
+    mask_group.add_argument(
+        "--brain-mask",
+        default=None,
+        help="Path to the brain analysis mask.",
+    )
+
+    # ---------------------------------------------------------
+    # SRTM2 parameters
+    # ---------------------------------------------------------
+    srtm_group = parser.add_argument_group("SRTM2 parameters")
+
+    srtm_group.add_argument(
+        "--k2-prime",
+        type=float,
+        default=None,
+        help="Fixed reference-region efflux rate constant (k2').",
+    )
+
+    srtm_group.add_argument(
+        "--parameter-bounds",
+        type=json.loads,
+        default=None,
+        help='Parameter bounds as a JSON dictionary. Example: '
+             '\'{"R1": [0.1, 3.0], "k2": [0.01, 1.0]}\'',
+    )
+
+    srtm_group.add_argument(
+        "--initial-values",
+        type=json.loads,
+        default=None,
+        help='Initial parameter values as a JSON dictionary. Example: '
+             '\'{"R1": 1.0, "k2": 0.1}\'',
+    )
+
+    # ---------------------------------------------------------
+    # Computation
+    # ---------------------------------------------------------
+    computation_group = parser.add_argument_group("Computation")
+
+    computation_group.add_argument(
+        "--num-threads",
+        type=int,
+        default=4,
+        help="Number of CPU threads.",
+    )
+
+    # ---------------------------------------------------------
+    # Outputs
+    # ---------------------------------------------------------
+    output_group = parser.add_argument_group("Outputs")
+
+    output_group.add_argument(
+        "--output-parameter",
+        type=str,
+        default="DVR",
+        help="Primary kinetic parameter to save.",
+    )
+
+    output_group.add_argument(
+        "--save-reference-tac",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Save the reference tissue time-activity curve.",
+    )
+
+    output_group.add_argument(
+        "--save-fit-diagnostics",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Save model fitting diagnostics.",
+    )
+
+    output_group.add_argument(
+        "--save-json",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Save output metadata JSON.",
+    )
+
+    # ---------------------------------------------------------
+    # Data handling
+    # ---------------------------------------------------------
+    data_group = parser.add_argument_group("Data handling")
+
+    data_group.add_argument(
+        "--decay-handling",
+        type=str,
+        default="validate_only",
+        choices=["validate_only", "correct", "ignore"],
+        help="Radioactive decay handling strategy.",
+    )
+
+    # ---------------------------------------------------------
+    # Verbosity
+    # ---------------------------------------------------------
+    parser.add_argument(
+        "--verbose",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enable verbose output.",
+    )
+
+    return parser
+
+
+def main():
+    parser = build_arg_parser()
+    args = parser.parse_args()
+
+    dynamic_kinetic_modeling(
+        pet_file=args.pet_file,
+        json_file=args.json_file,
+        output_dir=args.output_dir,
+        model=args.model,
+        reference_region_mask=args.reference_region_mask,
+        brain_mask=args.brain_mask,
+        k2_prime=args.k2_prime,
+        parameter_bounds=args.parameter_bounds,
+        initial_values=args.initial_values,
+        num_threads=args.num_threads,
+        output_parameter=args.output_parameter,
+        save_reference_tac=args.save_reference_tac,
+        save_fit_diagnostics=args.save_fit_diagnostics,
+        save_json=args.save_json,
+        decay_handling=args.decay_handling,
+        verbose=args.verbose,
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -84,7 +84,7 @@ def _infer_json_path(pet_path: Path) -> Path:
 
 
 def _bids_output_name(pet_path: Path) -> str:
-    """Insert desc-mc before the _pet suffix, preserving BIDS entities."""
+    """Insert proc-mc before the _pet suffix, preserving BIDS entities."""
     name = pet_path.name
     if name.endswith(".nii.gz"):
         stem, ext = name[:-7], ".nii.gz"
@@ -94,11 +94,11 @@ def _bids_output_name(pet_path: Path) -> str:
         raise ValueError(f"Expected a NIfTI file (.nii or .nii.gz): {pet_path}")
 
     if stem.endswith("_pet"):
-        stem = stem[:-4] + "_desc-mc_pet"
+        stem = stem[:-4] + "_proc-mc_pet"
     else:
         # Keep a usable name for non-standard inputs, while making the
         # derivative descriptor explicit.
-        stem = stem + "_desc-mc"
+        stem = stem + "_proc-mc"
     return stem + ext
 
 
@@ -719,7 +719,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Motion-correct a 4D dynamic PET NIfTI using ANTsPy. "
-            "Writes a BIDS-style desc-mc derivative and motion JSON."
+            "Writes a BIDS-style proc-mc derivative and motion JSON."
         ),
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
