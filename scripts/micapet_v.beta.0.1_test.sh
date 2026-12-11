@@ -6,7 +6,7 @@
 # Hippunfold v1.4.1     : COMPATIBLE
 # Hippunfold v2.4.0     : FAILED NOT COMPATIBLE
 # freesurfer v8.2.0     : FAILED NOT COMPATIBLE
-# reesurfer v7.4.1      : COMPATIBLE
+# freesurfer v7.4.1      : COMPATIBLE
 # fastsurfer cpu-v2.6.1 : COMPATIBLE
 
 # -----------------------------------------------------
@@ -37,41 +37,6 @@ datalad install https://github.com/OpenNeuroDatasets/ds007561.git
 
 # 4. get the data, bypass datalab because it was generating errors
 git annex get -J 4 .
-
-# -----------------------------------------------------
-# EXTRA: I had to curate the repository to be able to run micapet:
-# -----------------------------------------------------
-# Prepare one subject dynamic pet
-# I did this to be able to run micapet, the ideal scenario is to incorporate 
-#   - motion_correction.py.        : Performs motion correction in a 4D volume
-#   - dynamic_kinetic_modeling.py  : Outputs different dynamic kinetic models fitting for dynamic PET
-#   - semiovale_synthseg.py        : Generates an heuristic mask of the centrum semiovale
-# Note: I was not able to select a specific pet NIFTI when multiple pet images exist under /pet
-#       I had to change the BIDS structure so the PET imaged I wanted to process was correct.
-#       This is not the ideal behavior.
-sub=04
-ses=01
-# Change directory
-subject_pet_dir=${BIDS_DIR}/rawdata/sub-${sub}/ses-${ses}/pet/
-cd ${subject_pet_dir}
-
-# Motion Correction (saves metadata in the json)
-motion_correction.py sub-${sub}_ses-${ses}_trc-UCBJ_pet.nii.gz \
-    --output-dir ${subject_pet_dir} \
-    --threads ${CORES} \
-    --no-save-transforms
-
-# Make temporary .pet directory
-mkdir .pet
-
-# Move all files inside .pet
-mv * .pet
-
-# Copy the motion corrected JSON as the only JSON in the pet directory
-cp .pet/sub-${sub}_ses-${ses}_trc-UCBJ_proc-mc_pet.json sub-${sub}_ses-${ses}_trc-UCBJ_pet.json
-
-# Copy the motion corrected NIFTI as the only NIFTI in the pet directory
-fslmaths .pet/sub-${sub}_ses-${ses}_trc-UCBJ_proc-mc_pet.nii.gz -Tmean sub-${sub}_ses-${ses}_trc-UCBJ_pet.nii.gz
 
 # -----------------------------------------------------
 # Environment setup
@@ -122,7 +87,42 @@ mkdir -p "${TMPDIR}/hippunfold_cache"
 mkdir -p "${TMPDIR}/hippunfold_home"
 
 # -----------------------------------------------------
-# Case 1: path to PROCESSED hippunfold and fastsurfer DIRECTORIES no skipping
+# EXTRA: I had to curate the repository to be able to run micapet:
+# -----------------------------------------------------
+# Prepare one subject dynamic pet
+# I did this to be able to run micapet, the ideal scenario is to incorporate 
+#   - motion_correction.py.        : Performs motion correction in a 4D volume
+#   - dynamic_kinetic_modeling.py  : Outputs different dynamic kinetic models fitting for dynamic PET
+#   - semiovale_synthseg.py        : Generates an heuristic mask of the centrum semiovale
+# Note: I was not able to select a specific pet NIFTI when multiple pet images exist under /pet
+#       I had to change the BIDS structure so the PET imaged I wanted to process was correct.
+#       This is not the ideal behavior.
+sub=04
+ses=01
+# Change directory
+subject_pet_dir=${BIDS_DIR}/rawdata/sub-${sub}/ses-${ses}/pet/
+cd ${subject_pet_dir}
+
+# Motion Correction (saves metadata in the json)
+motion_correction.py sub-${sub}_ses-${ses}_trc-UCBJ_pet.nii.gz \
+    --output-dir ${subject_pet_dir} \
+    --threads ${CORES} \
+    --no-save-transforms
+
+# Make temporary .pet directory
+mkdir .pet
+
+# Move all files inside .pet
+mv * .pet
+
+# Copy the motion corrected JSON as the only JSON in the pet directory
+cp -v .pet/sub-${sub}_ses-${ses}_trc-UCBJ_proc-mc_pet.json sub-${sub}_ses-${ses}_trc-UCBJ_pet.json
+
+# Average the motion corrected NIFTI as the only NIFTI in the pet directory
+fslmaths .pet/sub-${sub}_ses-${ses}_trc-UCBJ_proc-mc_pet.nii.gz -Tmean sub-${sub}_ses-${ses}_trc-UCBJ_pet.nii.gz
+
+# -----------------------------------------------------
+# Case 1: path to RUN hippunfold and fastsurfer THE micapet
 # -----------------------------------------------------
 sub="02"
 ses="01"
@@ -160,9 +160,11 @@ singularity run --cleanenv --no-home \
     --force-output \
     --cores ${CORES}
 
-# Step 3: Run micapet using --existing-freesurfer-dir AND --existing_hippunfold_dir REQUIRES --hippunfold_img
-# Note: If I don't provide the hippunfold image --hippunfold_img even if I use --existing_hippunfold_dir there is an error:
+# Step 3: Run micapet using --existing-freesurfer-dir AND --existing_hippunfold_dir 
+# REQUIRES --hippunfold_img If I don't provide the hippunfold image even if I use --existing_hippunfold_dir there is an error:
 #       Error: HippUnfold image not found at None
+# REQUIRES --hippunfold_img If I don't provide the hippunfold image even if I use --existing_hippunfold_dir there is an error:
+#       Error: FastSurfer image not found at None
 singularity run --cleanenv \
     -B ${freesurfer}:/micapet/freesurfer \
     -B ${BIDS_DIR}:/bids \
@@ -170,14 +172,16 @@ singularity run --cleanenv \
     -B ${FS_LICENSE}:${FS_LICENSE} \
     -B ${TMPDIR}:${TMPDIR} \
     -B ${FREESURFER_HOME}:${FREESURFER_HOME} \
+    -B "${fastsurfer}":"${fastsurfer}" \
     -B "${hippunfold}":"${hippunfold}" \
     --env TMPDIR=${TMPDIR} \
     --env XDG_CACHE_HOME=${TMPDIR} \
     --env FREESURFER_HOME=/micapet/freesurfer \
     ${micapet} \
-        --existing-freesurfer-dir ${OUTPUT_DIR}hippunfold_v2.4.0 \
-        --existing_hippunfold_dir ${OUTPUT_DIR}/hippunfold_v1.4.1 \
+        --fastsurfer_img ${fastsurfer} \
         --hippunfold_img ${hippunfold} \
+        --existing-freesurfer-dir ${OUTPUT_DIR}/fastsurfer \
+        --existing_hippunfold_dir ${OUTPUT_DIR}/hippunfold_v1.4.1 \
         --fs_license ${FS_LICENSE} \
         --psf ${psf} \
         --ref_region ${ref_region} \
@@ -190,6 +194,8 @@ singularity run --cleanenv \
 
 # -----------------------------------------------------
 # CASE 2 | freesurfer and hippunfold CONTAINERS are provided
+# fastsurfer cpu-v2.6.1
+# hippunfold v1.4.1
 # -----------------------------------------------------
 sub=04
 ses=01
@@ -221,12 +227,48 @@ singularity run \
         --edge_reg
 
 # -----------------------------------------------------
+# CASE 2.B | fastsurfer and hippunfold CONTAINERS are provided
+# fastsurfer cpu-v2.6.1
+# hippunfold v2.4.0
+# -----------------------------------------------------
+# ERROR: HippUnfold v2.4.0 fails with an incorrect Singularity invocation 
+#        (`/bids_dir: Is a directory`, exit code 126). 
+#        Version 1.4.1 works fine. Could you check compatibility with v2.4.0?
+
+# hippunfold_240="/host/bb-compx-03/export02/databases/BIDS_UCB-J_PET/hippunfold_2.4.0.sif"
+# sub=05
+# ses=01
+# singularity run --cleanenv \
+#     -B ${freesurfer}:/micapet/freesurfer \
+#     -B ${BIDS_DIR}:/bids \
+#     -B ${OUTPUT_DIR}:${OUTPUT_DIR} \
+#     -B ${FS_LICENSE}:${FS_LICENSE} \
+#     -B ${TMPDIR}:${TMPDIR} \
+#     -B "${fastsurfer}":"${fastsurfer}" \
+#     -B "${hippunfold_240}":"${hippunfold_240}" \
+#     -B ${FREESURFER_HOME}:${FREESURFER_HOME} \
+#     --env TMPDIR=${TMPDIR} \
+#     --env XDG_CACHE_HOME=${TMPDIR} \
+#     --env FREESURFER_HOME=/micapet/freesurfer \
+#     ${micapet} \
+#         --fastsurfer_img ${fastsurfer} \
+#         --hippunfold_img ${hippunfold_240} \
+#         --fs_license ${FS_LICENSE} \
+#         --psf ${psf} \
+#         --ref_region ${ref_region} \
+#         --smoothing 5 10 \
+#         --pvc-method ${pvc_method} \
+#         /bids ${OUTPUT_DIR} participant \
+#         --cores ${CORES} \
+#         --participant-label ${sub} \
+#         --edge_reg
+
+# -----------------------------------------------------
 # CASE 1 | RUNNING: FASTSURFER containers is provided AND SKIP hippunfold 
 # -----------------------------------------------------
 sub=03
 ses=01
-singularity run \
-    --cleanenv \
+singularity run --cleanenv \
     -B ${freesurfer}:/micapet/freesurfer \
     -B ${BIDS_DIR}:/bids \
     -B ${OUTPUT_DIR}:${OUTPUT_DIR} \
