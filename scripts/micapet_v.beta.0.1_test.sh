@@ -163,8 +163,9 @@ singularity run --cleanenv --no-home \
 # Step 3: Run micapet using --existing-freesurfer-dir AND --existing_hippunfold_dir 
 # REQUIRES --hippunfold_img If I don't provide the hippunfold image even if I use --existing_hippunfold_dir there is an error:
 #       Error: HippUnfold image not found at None
-# REQUIRES --hippunfold_img If I don't provide the hippunfold image even if I use --existing_hippunfold_dir there is an error:
+# REQUIRES --freesurfer_img If I don't provide the fastsurfer image even if I use --existing_freesurfer_dir there is an error:
 #       Error: FastSurfer image not found at None
+# I did not test a freesurfer container only fastsurfer.
 singularity run --cleanenv \
     -B ${freesurfer}:/micapet/freesurfer \
     -B ${BIDS_DIR}:/bids \
